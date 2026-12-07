@@ -23,6 +23,25 @@ class ComparisonRequest(BaseModel):
     lap_number: int = 0  # 0 = fastest lap for both drivers
 
 
+class SummaryRequest(BaseModel):
+    year: int
+    round: int
+    session: str
+    driver: str
+    metric: str
+    lap_number: int = 0
+
+
+class WarmRequest(BaseModel):
+    year: int
+    round: int
+    session: str
+
+
+class SummaryResponse(BaseModel):
+    summary: str
+
+
 # ── Response ──────────────────────────────────────────────────────────────────
 
 class DataPoint(BaseModel):
@@ -53,6 +72,9 @@ class TelemetryResponse(BaseModel):
     laps: list[LapInfo] = []         # all laps for the picker sheet
     summary: str
     partial: bool = False
+    # Other distance-channels extracted in the same pass (throttle/brake/speed).
+    # Lets the app plot a metric switch without another request.
+    channels: dict[str, list[DataPoint]] = {}
 
 
 class ComparisonDriver(BaseModel):

@@ -9,6 +9,7 @@ import numpy as np
 from app.config import settings
 from app.redis_client import get_redis
 from app.schemas.results import DriverResult, RaceResultsResponse
+from app.services import session_cache
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,13 @@ async def get_results(
 
     logger.info(f"Cache MISS: {cache_key}")
 
-    session = fastf1.get_session(year, round_number, session_key)
-    session.load(telemetry=False, weather=False, messages=False, laps=False)
+    session = await session_cache.get_loaded_session(
+        year,
+        round_number,
+        session_key,
+        telemetry=False,
+        laps=(session_key == "R"),
+    )
 
     results_df = session.results
     event = session.event
@@ -87,15 +93,11 @@ async def get_results(
     circuit = str(event.get("Location", ""))
     date = str(event.get("EventDate", ""))[:10]
 
-    # Find fastest lap setter (Race only)
+    # Find fastest lap setter (Race only) — already loaded above
     fastest_lap_driver = None
     if session_key == "R":
         try:
-            session_laps = fastf1.get_session(year, round_number, session_key)
-            session_laps.load(
-                telemetry=False, weather=False, messages=False, laps=True
-            )
-            fl = session_laps.laps.pick_fastest()
+            fl = session.laps.pick_fastest()
             fastest_lap_driver = str(fl.get("Driver", ""))
         except Exception:
             pass

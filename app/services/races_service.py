@@ -1,7 +1,7 @@
+import asyncio
 import json
 import logging
 import os
-from typing import Any
 
 import fastf1
 
@@ -13,6 +13,7 @@ from app.schemas.races import (
     RaceResponse,
     SessionResponse,
 )
+from app.services import session_cache
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +47,11 @@ async def get_races(year: int) -> list[RaceResponse]:
         data = json.loads(cached)
         return [RaceResponse(**r) for r in data]
 
-    # Cache miss — fetch from FastF1
+    # Cache miss — fetch from FastF1 in worker thread
     try:
-        schedule = fastf1.get_event_schedule(year, include_testing=False)
+        schedule = await asyncio.to_thread(
+            fastf1.get_event_schedule, year, include_testing=False
+        )
         races: list[RaceResponse] = []
 
         for _, row in schedule.iterrows():
@@ -90,7 +93,7 @@ async def get_sessions(year: int, round_number: int) -> list[SessionResponse]:
         return [SessionResponse(**s) for s in data]
 
     try:
-        event = fastf1.get_event(year, round_number)
+        event = await asyncio.to_thread(fastf1.get_event, year, round_number)
         sessions: list[SessionResponse] = []
 
         session_map = {
@@ -146,11 +149,14 @@ async def get_drivers(
     cached = await redis.get(cache_key)
     if cached:
         data = json.loads(cached)
+        asyncio.create_task(_prewarm_session(year, round_number, session_key))
         return [DriverResponse(**d) for d in data]
 
     try:
-        session = fastf1.get_session(year, round_number, session_key)
-        session.load(telemetry=False, weather=False, messages=False)
+        session = await session_cache.get_loaded_session(
+            year, round_number, session_key, telemetry=False, laps=False
+        )
+        asyncio.create_task(_prewarm_session(year, round_number, session_key))
 
         drivers: list[DriverResponse] = []
         results = session.results
@@ -189,3 +195,14 @@ async def get_drivers(
 def get_metrics() -> list[MetricResponse]:
     """Return available telemetry metrics — static, no FastF1 call needed."""
     return AVAILABLE_METRICS
+
+
+async def _prewarm_session(year: int, round_number: int, session_key: str) -> None:
+    """Speculatively load laps + car_data while the user chooses a driver & metric."""
+    try:
+        async with session_cache.user_request_priority():
+            await session_cache.get_loaded_session(
+                year, round_number, session_key, telemetry=True, laps=True
+            )
+    except Exception:
+        pass
