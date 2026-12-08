@@ -7,7 +7,8 @@ from app.schemas.races import (
     RacesListResponse,
     SessionsListResponse,
 )
-from app.services import races_service
+from app.schemas.track import TrackResponse
+from app.services import races_service, track_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -63,6 +64,19 @@ async def list_sessions(year: int, round_number: int):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Data not available for selected parameters",
+        )
+
+
+@router.get("/{year}/{round_number}/track", response_model=TrackResponse)
+async def get_track(year: int, round_number: int, session: str = "R"):
+    """Track outline and numbered corners for turn-by-turn telemetry."""
+    try:
+        return await track_service.get_track(year, round_number, session)
+    except Exception as e:
+        logger.error(f"track error {year} R{round_number} {session}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Track map is not available",
         )
 
 
