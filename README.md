@@ -2,7 +2,7 @@
 
 FastAPI service that turns Formula 1 session data into graph-ready telemetry, race results, a circuit map, and short insight text.
 
-The Flutter app in [DataF1-flutter](https://github.com/Vinit-Kshirsagar/DataF1-flutter) is the client. This repo does not store lap traces in Postgres. It loads them from FastF1, keeps hot responses in Redis, and keeps a few recent sessions in memory so a repeat request does not download the session again.
+The Flutter app in [DataF1-flutter](https://github.com/Vinit-Kshirsagar/DataF1-flutter) is the client. This repo does not store lap traces in Postgres. Postgres holds user accounts. Lap data comes from FastF1, and the three caches below keep a repeat graph from downloading the session again.
 
 ## What it serves
 
@@ -131,9 +131,19 @@ A telemetry body looks like this:
 2. Otherwise the in-memory FastF1 session, shared by concurrent callers for the same weekend.
 3. Otherwise the FastF1 files under `FASTF1_CACHE_DIR`, then the F1 APIs.
 
-JSON responses use these lifetimes: calendar and results 24 hours, sessions and drivers 6 hours, telemetry and summaries 12 hours, championship tables 30 minutes. The track map is cached for 24 hours.
+JSON responses use these lifetimes: calendar and results 24 hours, sessions and drivers 6 hours, telemetry and summaries 12 hours, championship tables 30 minutes. The track map is cached for 24 hours under `track:v3:{year}:{round}:{session}`.
 
 The first call returns a one-line statistical summary. `POST /telemetry/summary` writes the Groq text under a separate key and later graph reads pick it up.
+
+## How caching works
+
+A graph request walks three stores, in this order. The first one that has the data answers.
+
+1. **Redis** holds the finished JSON: a driver's series, a comparison, a summary, the calendar, results, standings, and the track map. Keys include year, round, session, driver, metric, and lap. A corner or slider window is stored under its own key (`:w{start}-{end}`), so zooming in does not replace the full-lap series. Throttle, brake, and speed are extracted together and saved as sibling keys, so switching metric after the first fetch is a cache hit.
+2. **An in-process session cache** keeps up to four loaded FastF1 sessions. Callers for the same weekend share one load, so two drivers requested at once do not download the session twice. `POST /telemetry/warm` fills this cache before a driver is chosen.
+3. **FastF1's file cache** at `FASTF1_CACHE_DIR` (default `/tmp/fastf1`) keeps the raw downloads. A miss here is the slow path: FastF1 fetches from the F1 timing APIs, then the result is written back to Redis.
+
+On startup the process precaches the last three completed rounds: the calendar, sessions, drivers, and telemetry for a short list of drivers. That is what makes the first opens in the app fast after a restart. `GET /warmup` starts the same job again. Championship tables come from the Jolpica Ergast API and sit in Redis for 30 minutes, separate from the FastF1 data.
 
 ## Tests and checks
 
