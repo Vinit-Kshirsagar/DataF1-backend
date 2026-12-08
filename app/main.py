@@ -96,9 +96,10 @@ async def cache_status():
     }
 
 
-from app.routers import auth, races, telemetry, results  # noqa: E402
+from app.routers import auth, races, standings, telemetry, results  # noqa: E402
 
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(races.router, prefix="/races", tags=["races"])
 app.include_router(telemetry.router, prefix="/telemetry", tags=["telemetry"])
 app.include_router(results.router, prefix="/races", tags=["results"])
+app.include_router(standings.router, prefix="/standings", tags=["standings"])
