@@ -54,6 +54,8 @@ async def get_telemetry(payload: TelemetryRequest):
                 driver_code=payload.driver,
                 metric=payload.metric,
                 lap_number=payload.lap_number,
+                window_start=payload.window_start,
+                window_end=payload.window_end,
             )
     except ValueError as e:
         logger.warning(f"Telemetry not available: {e}")

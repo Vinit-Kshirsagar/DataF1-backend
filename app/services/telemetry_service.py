@@ -46,9 +46,13 @@ def _smooth_and_resample(
     y_raw: np.ndarray,
     n_points: int,
     channel: str,
+    x0: Optional[float] = None,
+    x1: Optional[float] = None,
 ) -> list[DataPoint]:
     """Resample to even grid, smooth, keep x in real metres."""
     mask = np.isfinite(x_raw) & np.isfinite(y_raw)
+    if x0 is not None and x1 is not None:
+        mask = mask & (x_raw >= x0) & (x_raw <= x1)
     x_raw, y_raw = x_raw[mask], y_raw[mask]
     if len(x_raw) < 2:
         return []
@@ -80,7 +84,11 @@ def _get_lap_car_telemetry(lap):
     return lap.get_telemetry()
 
 
-def _extract_all_lap_channels(lap) -> dict[str, list[DataPoint]]:
+def _extract_all_lap_channels(
+    lap,
+    x0: Optional[float] = None,
+    x1: Optional[float] = None,
+) -> dict[str, list[DataPoint]]:
     """Extract throttle, brake, and speed in a single car_data call."""
     out: dict[str, list[DataPoint]] = {}
     try:
@@ -95,7 +103,7 @@ def _extract_all_lap_channels(lap) -> dict[str, list[DataPoint]]:
             y_raw = tel[channel].values.astype(float)
             if channel == "Brake":
                 y_raw = (y_raw > 0).astype(float) * 100.0
-            pts = _smooth_and_resample(x_raw, y_raw, TARGET_POINTS, channel)
+            pts = _smooth_and_resample(x_raw, y_raw, TARGET_POINTS, channel, x0, x1)
             if pts:
                 out[m_key] = pts
     except Exception as e:
@@ -222,11 +230,24 @@ def _driver_meta(session, driver_code: str) -> tuple[str, str]:
     return driver_code, "Unknown"
 
 
+def _clip_points(
+    points: list[DataPoint],
+    x0: Optional[float],
+    x1: Optional[float],
+) -> list[DataPoint]:
+    if x0 is None or x1 is None:
+        return points
+    clipped = [p for p in points if x0 <= p.x <= x1]
+    return clipped if len(clipped) >= 2 else points
+
+
 def _extract_telemetry_sync(
     session,
     driver_code: str,
     metric: str,
     lap_number: int,
+    window_start: Optional[float] = None,
+    window_end: Optional[float] = None,
 ) -> dict:
     """Synchronous extraction run in a worker thread."""
     driver_full_name, team = _driver_meta(session, driver_code)
@@ -261,10 +282,12 @@ def _extract_telemetry_sync(
                 partial = True
         if data_points:
             fastest_lap_time = min(dp.y for dp in data_points)
+        data_points = _clip_points(data_points, window_start, window_end)
         selected_lap = 0
 
     elif metric == "top_speed":
         data_points, partial = _extract_top_speeds_fast(session, laps, driver_code)
+        data_points = _clip_points(data_points, window_start, window_end)
         selected_lap = 0
 
     else:
@@ -279,7 +302,7 @@ def _extract_telemetry_sync(
                 target_lap = laps[mask].iloc[0]
                 selected_lap = lap_number
 
-            all_channels = _extract_all_lap_channels(target_lap)
+            all_channels = _extract_all_lap_channels(target_lap, window_start, window_end)
             data_points = all_channels.get(metric, [])
             for m_key, pts in all_channels.items():
                 if m_key != metric and pts:
@@ -430,6 +453,8 @@ async def get_telemetry(
     driver_code: str,
     metric: str,
     lap_number: int = 0,
+    window_start: Optional[float] = None,
+    window_end: Optional[float] = None,
 ) -> TelemetryResponse:
     """
     Fetch telemetry for a driver + metric.
@@ -438,9 +463,16 @@ async def get_telemetry(
     if metric not in METRIC_META:
         raise ValueError(f"Unknown metric: {metric}")
 
+    windowed = (
+        window_start is not None
+        and window_end is not None
+        and window_end > window_start
+    )
     cache_key = _telemetry_cache_key(
         year, round_number, session_key, driver_code, metric, lap_number
     )
+    if windowed:
+        cache_key += f":w{int(round(window_start))}-{int(round(window_end))}"
     summary_key = _summary_cache_key(
         year, round_number, session_key, driver_code, metric, lap_number
     )
@@ -451,9 +483,9 @@ async def get_telemetry(
         logger.info(f"Cache HIT: {cache_key}")
         resp = TelemetryResponse(**json.loads(cached))
         cached_summary = await redis.get(summary_key)
-        if cached_summary:
+        if cached_summary and not windowed:
             resp.summary = cached_summary
-        if metric in CHANNEL_METRICS and not resp.channels:
+        if metric in CHANNEL_METRICS and not resp.channels and not windowed:
             resp.channels = await _channels_from_redis(
                 redis, year, round_number, session_key, driver_code, lap_number, metric
             )
@@ -467,7 +499,13 @@ async def get_telemetry(
     )
 
     extracted = await asyncio.to_thread(
-        _extract_telemetry_sync, session, driver_code, metric, lap_number
+        _extract_telemetry_sync,
+        session,
+        driver_code,
+        metric,
+        lap_number,
+        window_start if windowed else None,
+        window_end if windowed else None,
     )
 
     data_points = extracted["data_points"]
@@ -509,16 +547,19 @@ async def get_telemetry(
     )
 
     try:
-        await _store_series(
-            redis,
-            year,
-            round_number,
-            session_key,
-            driver_code,
-            lap_number,
-            base_kwargs,
-            series,
-        )
+        if windowed:
+            await redis.setex(cache_key, TELEMETRY_TTL, json.dumps(response.model_dump()))
+        else:
+            await _store_series(
+                redis,
+                year,
+                round_number,
+                session_key,
+                driver_code,
+                lap_number,
+                base_kwargs,
+                series,
+            )
     except Exception as e:
         logger.warning(f"Failed to cache: {e}")
 

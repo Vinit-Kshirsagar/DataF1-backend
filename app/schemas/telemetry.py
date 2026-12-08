@@ -11,6 +11,8 @@ class TelemetryRequest(BaseModel):
     driver: str
     metric: str
     lap_number: int = 0  # 0 = fastest lap (default)
+    window_start: Optional[float] = None  # metres, or lap number for lap metrics
+    window_end: Optional[float] = None
 
 
 class ComparisonRequest(BaseModel):
